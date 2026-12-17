@@ -1,0 +1,4 @@
+# Optional. Only for the compact architecture and shape tests.
+-r requirements.txt
+torch>=2.1
+scipy>=1.9

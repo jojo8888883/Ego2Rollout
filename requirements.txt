@@ -1,0 +1,2 @@
+# Optional. Only needed to assemble the recorded training examples.
+numpy>=1.23
