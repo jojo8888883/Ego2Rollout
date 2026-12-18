@@ -1,37 +1,50 @@
 # Ego2Rollout
 
-[中文说明](README.zh-CN.md) · [Video pairs](docs/videos.md) · [Study design](docs/study.md) · [Data](data/README.md)
+[简体中文](README.zh-CN.md) · [Videos](docs/videos.md) · [Study design](docs/study.md) · [Data and code](data/README.md)
 
-**What helps a robot try again after it misses a grasp?**
+## If the teacher succeeds more often, does the robot learn to recover better?
 
-Ego2Rollout explores how to turn first-person demonstrations into robot training data. This research preview follows one simulated task in [LIBERO](https://github.com/Lifelong-Robot-Learning/LIBERO). A robot has to put a bowl on the stove without moving the objects around it.
+A robot reaches for a bowl, closes its fingers on air and starts to move away. When should a demonstration of recovery begin?
 
-![Two recorded runs from the same missed grasp. Only the arm on the right comes back for the bowl and places it on the stove.](media/miss.gif)
+In this [LIBERO](https://github.com/Lifelong-Robot-Learning/LIBERO) simulation, the same scripted teacher succeeded **49 out of 50** times when it intervened immediately after a miss, and **41 out of 50** times when it took over at an alert. Yet the second set of demonstrations produced the better recovery policy when the robot had already moved away.
 
-*Same miss, same alert at 0.65 s. On the right, both fingers touch the bowl at 2.55 s and lift it more than 4 cm at 3.20 s.* [Left video](media/miss_early.mp4) · [Right video](media/miss_after.mp4) · [Frame data](data/traces/miss_after.csv)
+![Top row, the same controller demonstrates two successful recoveries, starting immediately on the left and at the alert on the right. Bottom row, both learned policies take over at the alert. Only the right arm returns for the bowl.](media/comparison.gif)
 
-## Where the lesson starts
+*Top row — training example. Bottom row — a separate test. At 0.65 s, look at how far the empty gripper has travelled. [Watch the original recordings](docs/videos.md) or [inspect the distance at each frame](data/miss_distance.csv).*
 
-During training, one set of demonstrations showed a scripted controller correcting an offset immediately. In the other set, a policy first acted on its own until the gripper closed empty. The same controller then showed how to recover. We trained on the controller’s actions from the moment it took over, keeping the 41 starts where both versions worked.
+## What each policy learned
 
-At test time, a rule based on finger position triggered the switch. Each learned policy then chose its own actions from two cameras and the robot’s state.
+Both groups started from the same missed grasps. **A** saw a demonstration while the gripper was still near the bowl. **B** saw one after the previous policy had continued for 13 control steps (0.65 s). Across the [41 paired starts](data/teaching_states.csv), the median change in tool position relative to the bowl was **12.47 cm**.
 
-| Where the policy took over | Taught early | Taught at the alert |
+We kept the 41 starts where both demonstrations succeeded and added the same 48 public demonstrations to each set. In the new recordings, only the teacher’s actions served as training targets. At test time, a rule using the gripper command and finger positions triggered the switch. The learned policy then controlled the arm using two cameras and robot state.
+
+## Where the difference appears
+
+The robot must lift the bowl, put it on the stove, let go and leave nearby objects within 1 cm of their starting positions. The columns describe **training**. Within each row, A and B take control at the same point.
+
+| Test condition | A · Taught immediately | B · Taught at the alert |
 | --- | ---: | ---: |
-| Compact policy, 77 alerts across 13 starts | 0/77 | **74/77** |
-| SmolVLA, 12 alert states × 3 training runs | 0/36 | **32/36** |
+| Compact policy · normal start | 36/36 | 36/36 |
+| Compact policy · just after the miss | 32/36 | 34/36 |
+| Compact policy · at the alert | 0/77 | **74/77** |
+| SmolVLA · normal start | 30/36 | 35/36 |
+| SmolVLA · at the alert | 0/36 | **32/36** |
 
-**How much did this help from the beginning of the task?** In the first comparison, 76 of 77 alerts came from deliberately offset starts. In a separate set of 576 attempts without that intervention, 34 failed. The detector flagged 15 of those failures and the recovery policy saved 7. Counting the 561 unchanged runs, successful placements rose from **542 to 549 out of 576**. [See a slip and a disturbed bottle](docs/videos.md)
+Each row with 36 tests uses 12 starting states and three training runs per condition. The 77 alerts came from 13 starts across 360 attempts. Of those alerts, 76 came from deliberately offset starts. SmolVLA reused 12 of the alert states. [See the matched starts and scoring rules](docs/study.md).
 
-## What came from human video?
+**How much did this help over a full task?** In a separate retrospective analysis of 576 attempts without an induced miss, the rule flagged 15 of 34 failures. B recovered 7. Keeping the other 561 outcomes unchanged, success rose from **542/576 to 549/576** (+1.22 percentage points). [Watch a bowl slip and get picked up again](docs/videos.md#slip).
 
-In a separate check, the distance a person’s hand travelled downward helped select one of three scripted approaches. On 25 starts, a seeded shuffle worked 17 times, human cues worked 22 times, and always choosing the rim worked **23 times**. The fixed choice already solved every start that any of the three approaches could solve.
+## Research insights and limitations
 
-The recovery demonstrations came from simulation. Whether people teach recovery strategies that a simple controller misses remains an open question. [Controls and limitations](docs/study.md)
+- **What made the harder demonstrations useful?** Their [starting positions](docs/study.md#positions) were closer to those encountered at the alert. The arm’s motion and the amount of training footage also changed. The comparison cannot isolate the effect of waiting 0.65 s.
+- **Could A recover at all?** Yes. [Watch the same policy on the same miss](docs/videos.md#timing). It succeeds when given control immediately and fails when the previous policy first carries the empty gripper away.
+- **Did B learn to adapt?** Forcing A to open its fingers rescued just 3/77. A familiar wrist motion could still explain much of B’s advantage. The next test would put the bowl on the opposite side of the gripper and check whether the correction reverses.
 
-## Run the checks
+Ego2Rollout began with a question about learning from first-person video. In a [separate grasp-selection test](docs/study.md#human-video), using human hand motion succeeded 22/25 times, compared with 23/25 for always grasping the rim. The recovery demonstrations above came from a simulation program. The contribution of human recovery examples, transfer to new failure types and physical robot performance remain open.
 
-Python 3.9+ is enough for the report. It replays the detector on 936 logs, checks the paired trials and recomputes the counts locally.
+## Check the results
+
+Python 3.9+ is enough to recompute the tables and replay the alert rule on 936 recorded attempts.
 
 ```sh
 git clone https://github.com/jojo8888883/Ego2Rollout.git
@@ -41,6 +54,6 @@ python3 -m ego2rollout --example miss
 python3 -m unittest discover -s tests
 ```
 
-The [control code](ego2rollout/control.py) includes the grasp selector, alarm and policy switch. The [NumPy example](data/README.md#training-examples) builds aligned training samples and verifies six recorded sampling schedules. The [compact policy](ego2rollout/policy.py) maps two camera views and arm state to ten actions.
+[Controller](ego2rollout/control.py) · [Scoring](ego2rollout/study.py) · [Training examples](data/README.md#training-examples) · [Compact policy](ego2rollout/policy.py)
 
-This is a development snapshot. The release covers recorded trials and selected control and data code. Training infrastructure, checkpoints and human videos are outside its scope. No physical robot was evaluated.
+This development release includes selected simulation recordings, data and analysis code. The full training system, checkpoints and original human footage are outside its scope.

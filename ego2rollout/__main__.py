@@ -15,11 +15,25 @@ def report(d):
           f"human cue {g['cue']}, fixed rim {g['fixed_rim']}, any candidate {g['feasible']}.")
     print(f"Matched training starts: {p['paired']}/{p['starts']} "
           f"(early valid {p['early']}, after valid {p['after']}).")
+    geom = d["geometry"]
+    print(f"Teacher handoffs: {geom['delay_steps']/HZ:.2f} s apart, "
+          f"median tool displacement relative to bowl {geom['median_shift_mm']/10:.2f} cm.")
     print(f"Finger detector: all {d['detector_checks']} logs agree with the recorded decisions.")
+    print("\nCompact policy | A trained immediately after a miss, B trained at the alert")
+    for mode, label in (("reset", "Normal start"), ("repair", "Immediately after a miss")):
+        x = d["direct"][mode]
+        print(f"{label}: A {sum(x['early'])}/{x['trials']}, B {sum(x['after'])}/{x['trials']}")
+    for actor, x in d["matched_alerts"].items():
+        print(f"Same starts at the alert ({actor}): A {x['early']}/{x['trials']}, "
+              f"B {x['after']}/{x['trials']} (subset of the alerts below)")
     print(f"\nTriggered comparison: {a['alerts']} alerts in {a['attempts']} attempts, "
           f"{a['scripted_alerts']} from deliberately offset starts.")
     print(f"Recoveries: early {a['recovered']['early']}/{a['alerts']}, "
           f"after {a['recovered']['after']}/{a['alerts']} across {a['alarmed_starts']} starts.")
+    pos = d["positions"]
+    print(f"Median distance to nearest teacher start ({pos['alerts']} step-13 alerts): "
+          f"A {pos['early']['nearest_median_mm']:.1f} mm, "
+          f"B {pos['after']['nearest_median_mm']:.1f} mm.")
     print(f"\nFull runs: {b['attempts']} original attempts across {b['starts']} starts.")
     print(f"{b['attempts'] - b['original']} original failures, {b['alerts']} alerts, "
           f"{sum(b['silent_failures'].values())} silent failures, "

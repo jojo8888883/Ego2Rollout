@@ -7,6 +7,8 @@ from .control import FirstPinch
 DATA = Path(__file__).resolve().parents[1] / "data"
 
 EXAMPLES = {
+    "teacher": ("teacher_early", "teacher_after"),
+    "direct": ("direct_early", "direct_after"),
     "miss": ("miss_early", "miss_after"),
     "slip": ("slip_original", "slip_after"),
     "placement": ("placement_fit1", "placement_fit3"),
@@ -70,5 +72,8 @@ def evaluate(frames, *, monitor=True):
 
 
 def examples(scene, root=DATA):
-    return {name: evaluate(read_trace(name, root), monitor=scene != "placement")
+    # Only these recordings ran the detector. In the direct tests the
+    # recovery controller acts from frame zero, with no rule-based switch.
+    monitored = {"teacher_after", "miss_early", "miss_after", "slip_original", "slip_after"}
+    return {name: evaluate(read_trace(name, root), monitor=name in monitored)
             for name in EXAMPLES[scene]}

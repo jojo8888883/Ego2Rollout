@@ -3,6 +3,8 @@ import csv
 import gzip
 from collections import Counter, defaultdict
 from itertools import groupby
+from math import dist, hypot, isfinite
+from statistics import median
 
 from .control import FirstPinch, grasp_choices
 from .replay import DATA
@@ -45,6 +47,50 @@ def match_teaching(records):
         }
     return dict(starts=len(records), early=len(valid["early"]), after=len(valid["after"]),
                 paired=len(valid["early"] & valid["after"]))
+
+
+def teaching_geometry(records, states):
+    """Compare the two teacher starts in the bowl's reference frame, in mm."""
+    matched = {r["slot"]: r for r in records if all(r[k+"_valid"] == "1" for k in LESSONS)}
+    require(len(states) == len(matched) and {s["slot"] for s in states} == set(matched),
+            "Expected one pair of handoff positions per retained training start")
+    changes, steps = [], set()
+    for s in states:
+        lesson = matched[s["slot"]]
+        require(s["prior_finger_contact"] == "0" and 0 <= float(s["initial_gap_mm"]) < 10,
+                "The recorded prefix must end in an empty grasp")
+        steps.add(int(lesson["after_step"]) - int(lesson["early_step"]))
+        points = [tuple(float(s[f"{k}_{a}_mm"]) for a in "xyz") for k in LESSONS]
+        changes.append(dist(*points))
+    require(len(steps) == 1 and min(steps) > 0 and all(map(isfinite, changes)),
+            "Expected a shared positive delay and finite coordinates")
+    return dict(pairs=len(changes), delay_steps=steps.pop(), median_shift_mm=median(changes))
+
+
+def alert_geometry(states, alerts, attempts, outcomes):
+    """Post-hoc position comparison for the two matched sets of 36 alerts."""
+    observed = {x["trial"]: x for x in alerts}
+    expected = {t for t in outcomes if t.startswith("event-")}
+    require(len(observed) == len(alerts) and observed.keys() == expected,
+            "Expected one position per screening alert")
+    selected = [r for t, r in observed.items() if attempts[t]["alarm_step"] == "13"]
+    result = {"alerts": len(selected)}
+    for lesson in LESSONS:
+        starts = [tuple(float(s[f"{lesson}_{axis}_mm"]) for axis in "xyz") for s in states]
+        distances = []
+        closer = recovered_farther = 0
+        for r in selected:
+            position = tuple(float(r[f"{axis}_mm"]) for axis in "xyz")
+            later = float(r[f"{lesson}_xy_10_mm"])
+            require(all(map(isfinite, position)) and isfinite(later) and later >= 0,
+                    "Invalid handoff position or distance")
+            distances.append(min(dist(position, p) for p in starts))
+            before = hypot(*position[:2])
+            closer += later < before
+            recovered_farther += later > before and outcomes[r["trial"]][lesson]
+        result[lesson] = dict(nearest_median_mm=median(distances), closer=closer,
+                              recovered_farther=recovered_farther)
+    return result
 
 
 def replay_alarms(path):
@@ -131,24 +177,52 @@ def cohort(prefix, attempts, outcomes):
     }
 
 
-def smolvla(records):
+def paired_fits(records, conditions):
+    """Compare lessons on the same start, layout and training fit."""
     scores = defaultdict(dict)
+    layouts = {}
     for r in records:
         key = r["condition"], r["start"], int(r["fit"])
-        require(r["lesson"] not in scores[key], f"Duplicate SmolVLA record {key}")
+        require(r["condition"] in conditions, f"Unknown condition {key}")
+        require(layouts.setdefault(key[:2], r["layout"]) == r["layout"], f"Layout changed {key}")
+        require(r["lesson"] not in scores[key], f"Duplicate paired record {key}")
         scores[key][r["lesson"]] = clean(r) and r["lifted"] == "1"
-    require(all(set(s) == set(LESSONS) for s in scores.values()), "Unpaired SmolVLA records")
+    require(all(set(s) == set(LESSONS) for s in scores.values()), "Unpaired test records")
     report = {}
-    for condition in ("alarm", "cold"):
+    for condition in conditions:
         paired = {(s, i): v for (c, s, i), v in scores.items() if c == condition}
         starts = {s for s, _ in paired}
         fits = (1, 2, 3)
         require(starts and set(paired) == {(s, i) for s in starts for i in fits},
-                "Incomplete SmolVLA fits")
+                f"Incomplete fits for {condition}")
         report[condition] = dict(starts=len(starts), trials=len(paired))
         for k in LESSONS:
             report[condition][k] = [sum(paired[s, i][k] for s in starts) for i in fits]
     return report
+
+
+def smolvla(records):
+    return paired_fits(records, ("alarm", "cold"))
+
+
+def matched_alerts(direct, attempts, outcomes):
+    """Link each post-miss test to two recorded continuations from the same start."""
+    keys = {(r["start"], r["layout"], r["fit"]) for r in direct if r["condition"] == "repair"}
+    result = {}
+    for actor in ("repeat", "ordinary"):
+        linked = {}
+        for trial, score in outcomes.items():
+            a = attempts[trial]
+            family, _, fit = a["policy"].partition("-")
+            if not (trial.startswith("event-") and family == actor and a["scripted"] == "1"):
+                continue
+            key = a["start"], a["layout"], fit
+            require(key not in linked and a["alarm_step"] == "13", f"Unexpected alert {trial}")
+            linked[key] = score
+        require(keys and set(linked) == keys, f"Mismatched repair starts for {actor}")
+        result[actor] = dict(trials=len(linked),
+                             **{k: sum(s[k] for s in linked.values()) for k in LESSONS})
+    return result
 
 
 def swaps(records, triggered):
@@ -174,9 +248,16 @@ def summarize(root=DATA):
         recorded = int(a["alarm_step"]) if a["alarm_step"] else None
         require(alarms[t] == recorded, f"Detector disagrees with recorded alarm in {t}")
     outcomes = pair_handoffs(rows(root / "handoffs.csv"), attempts, alarms)
+    training = rows(root / "teaching.csv")
+    states = rows(root / "teaching_states.csv")
+    direct = rows(root / "direct.csv")
     return {
         "first_grasp": first_grasp(rows(root / "first_grasp.csv")),
-        "teaching": match_teaching(rows(root / "teaching.csv")),
+        "teaching": match_teaching(training),
+        "geometry": teaching_geometry(training, states),
+        "positions": alert_geometry(states, rows(root / "alert_states.csv"), attempts, outcomes),
+        "direct": paired_fits(direct, ("reset", "repair")),
+        "matched_alerts": matched_alerts(direct, attempts, outcomes),
         "detector_checks": len(alarms),
         "screen": cohort("event", attempts, outcomes),
         "ordinary": cohort("cold", attempts, outcomes),

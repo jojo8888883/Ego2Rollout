@@ -1,10 +1,47 @@
 import unittest
+from math import hypot
 
 from ego2rollout.replay import DATA, evaluate, examples, read_trace
-from ego2rollout.study import rows, smolvla, summarize
+from ego2rollout.study import paired_fits, rows, smolvla, summarize, teaching_geometry
 
 
 class RecordedPairsTest(unittest.TestCase):
+    def test_two_successful_lessons(self):
+        pair = examples("teacher")
+        a, b = pair["teacher_early"], pair["teacher_after"]
+        self.assertTrue(a["passed"] and b["passed"])
+        self.assertEqual((a["alert"], a["contact"], a["goal"]), (None, 27, 78))
+        self.assertEqual((b["alert"], b["contact"], b["goal"]), (13, 52, 103))
+        # The simulator's joint coordinates and the policy observations
+        # are distinct arrays in the original recording.
+        slot = next(r for r in rows(DATA / "teaching_states.csv") if r["slot"] == "0")
+        self.assertAlmostEqual(float(slot["initial_gap_mm"]), 1.835785, places=6)
+        for lesson in pair:
+            initial = read_trace(lesson)[0]
+            self.assertFalse(initial["left"] or initial["right"])
+            self.assertAlmostEqual(abs(initial["finger_a_m"] - initial["finger_b_m"]) * 1000,
+                                   1.839007, places=6)
+
+    def test_same_initial_miss_with_and_without_an_alarm_handoff(self):
+        pair = examples("direct")
+        for k in ("early", "after"):
+            self.assertEqual(read_trace("direct_" + k)[0], read_trace("miss_" + k)[0])
+            self.assertIsNone(pair["direct_" + k]["alert"])
+            self.assertTrue(pair["direct_" + k]["passed"])
+        self.assertEqual(pair["direct_early"]["goal"], 82)
+        self.assertFalse(examples("miss")["miss_early"]["passed"])
+
+    def test_miss_distances_follow_the_recorded_clock(self):
+        trace = rows(DATA / "miss_distance.csv")
+        self.assertEqual([int(x["step"]) for x in trace], list(range(127)))
+        self.assertTrue(all(r["early_mm"] == r["after_mm"] for r in trace[:14]))
+        point = next(r for r in rows(DATA / "alert_states.csv") if r["trial"] == "event-012")
+        self.assertAlmostEqual(float(trace[13]["early_mm"]),
+                               hypot(float(point["x_mm"]), float(point["y_mm"])), places=5)
+        for k, cm in (("early", 25.16), ("after", 9.90)):
+            self.assertEqual(trace[23][k+"_mm"], point[k+"_xy_10_mm"])
+            self.assertEqual(round(float(point[k+"_xy_10_mm"])/10, 2), cm)
+
     def test_missed_grasp(self):
         pair = examples("miss")
         early, after = pair["miss_early"], pair["miss_after"]
@@ -49,6 +86,48 @@ class RecordedPairsTest(unittest.TestCase):
 
 
 class StudyTest(unittest.TestCase):
+    def test_duplicated_or_mismatched_training_positions_are_rejected(self):
+        lessons = rows(DATA / "teaching.csv")
+        points = rows(DATA / "teaching_states.csv")
+        with self.assertRaises(ValueError):
+            teaching_geometry(lessons, points[:-1] + points[:1])
+        points[0]["prior_finger_contact"] = "1"
+        with self.assertRaises(ValueError):
+            teaching_geometry(lessons, points)
+
+    def test_direct_pairs_must_share_the_same_layout(self):
+        direct = rows(DATA / "direct.csv")
+        direct[0]["layout"] = "different"
+        with self.assertRaises(ValueError):
+            paired_fits(direct, ("reset", "repair"))
+
+    def test_missing_direct_fit_is_rejected(self):
+        with self.assertRaises(ValueError):
+            paired_fits(rows(DATA / "direct.csv")[:-2], ("reset", "repair"))
+
+    def test_two_distinct_position_metrics(self):
+        data = summarize()
+        g, p = data["geometry"], data["positions"]
+        self.assertEqual((g["pairs"], g["delay_steps"]), (41, 13))
+        self.assertAlmostEqual(g["median_shift_mm"], 124.715, places=3)
+        self.assertEqual(p["alerts"], 72)
+        self.assertAlmostEqual(p["early"]["nearest_median_mm"], 90.4, places=1)
+        self.assertAlmostEqual(p["after"]["nearest_median_mm"], 12.7, places=1)
+        self.assertEqual((p["early"]["closer"], p["after"]["closer"]), (0, 64))
+        self.assertEqual(p["after"]["recovered_farther"], 8)
+
+    def test_direct_tests_and_matched_alert_subsets(self):
+        data = summarize()
+        direct = data["direct"]
+        for mode, passes in (("reset", (36, 36)), ("repair", (32, 34))):
+            d = direct[mode]
+            self.assertEqual((d["starts"], d["trials"]), (12, 36))
+            self.assertEqual((sum(d["early"]), sum(d["after"])), passes)
+        matched = data["matched_alerts"]
+        self.assertEqual(matched["repeat"], dict(trials=36, early=0, after=36))
+        self.assertEqual(matched["ordinary"], dict(trials=36, early=0, after=35))
+        self.assertEqual(data["screen"]["alerts"] - sum(x["trials"] for x in matched.values()), 5)
+
     def test_all_published_comparisons(self):
         data = summarize()
         g = data["first_grasp"]
